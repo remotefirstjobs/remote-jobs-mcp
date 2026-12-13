@@ -1,0 +1,35 @@
+name: Publish
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    if: github.event.release.tag_name != 'v1.0.0'
+    environment: release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      # npm stage publish needs npm 11.15 or later; the npm bundled with Node can be older.
+      - run: npm install -g npm@11.21.3
+      - name: Check the release tag against both manifests
+        run: |
+          node --input-type=commonjs <<'NODE'
+          const { version } = require("./package.json");
+          const registry = require("./server.json");
+          if (process.env.GITHUB_REF_NAME !== `v${version}` || registry.version !== version || registry.packages[0].version !== version) {
+            throw new Error("Release tag and package versions must match.");
+          }
+          NODE
+      - run: npm ci
+      - run: npm stage publish --access public
