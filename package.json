@@ -1,6 +1,6 @@
 {
   "name": "@remotefirstjobs/mcp",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Remote jobs MCP server: search remote jobs from company career pages in Claude, Cursor or VS Code. Free, no key.",
   "mcpName": "com.remotefirstjobs/jobs",
   "type": "module",

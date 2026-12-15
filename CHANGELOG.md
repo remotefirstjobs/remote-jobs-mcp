@@ -4,6 +4,8 @@ All notable changes to `@remotefirstjobs/mcp` go here. The format follows [Keep 
 
 ## Unreleased
 
+## [1.1.0] - 2026-12-15
+
 ### Added
 
 - Use `salary_floor_usd` for jobs with a listed minimum annual salary. The existing `min_salary_usd` filter still accepts ranges that reach the target.
