@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { ApiClient, ApiError } from "../src/api.js";
 import { REGIONS } from "../src/constants.js";
 import { duplicateKey, toJob } from "../src/jobs.js";
-import { parseCursor, plainWords, runSearch, searchHash, searchKey, SearchInputError, type SearchInput } from "../src/search.js";
+import { parseCursor, runSearch, searchHash, searchKey, SearchInputError, titleAlternatives, type SearchInput } from "../src/search.js";
 import { SearchSessions } from "../src/sessions.js";
 import { JobStore } from "../src/store.js";
 import { USER_AGENT } from "../src/version.js";
@@ -181,6 +181,62 @@ describe("runSearch filters", () => {
     expect(out.notes.some((n) => /^\d+ jobs? with no listed salary left out\.$/.test(n))).toBe(true);
   });
 
+  it("uses a known lower bound for a floor and keeps range searches compatible", async () => {
+    const salaries = [[130000, 200000], [150000, 180000], [0, 170000], [155000, 0], [0, 0], [150000, 150000]];
+    const jobs = fixtureJson("golang-p0").jobs.slice(0, salaries.length).map((job, i) => ({
+      ...job, salary_min: salaries[i]?.[0], salary_max: salaries[i]?.[1],
+    }));
+    const { search, calls } = setup(() => jsonResponse(pageBody(jobs)));
+    const range = await search({ min_salary_usd: 150000 });
+    expect(range.jobs.map(j => j.id)).toEqual([0, 1, 2, 3, 5].map(i => "golang-p0-" + String(i)));
+    const floor = await search({ salary_floor_usd: 150000 });
+    expect(floor.jobs.map(j => j.id)).toEqual(["golang-p0-1", "golang-p0-3", "golang-p0-5"]);
+    expect(floor.filtersApplied).toEqual({ salary_floor_usd: 150000 });
+    expect(floor.notes.join(" ")).toContain("2 jobs with no listed minimum");
+    expect(calls).toHaveLength(1);
+    expect(calls.map(c => new URL(c.url).search)).toEqual([""]);
+  });
+
+  it("binds the salary rule and the amount to the cursor", async () => {
+    const { search } = setup();
+    const first = await search({ query: "golang", salary_floor_usd: 150000, limit: 1 });
+    const cursor = first.nextCursor;
+    if (!cursor) throw new Error("Missing next cursor");
+    await expect(search({ query: "golang", min_salary_usd: 150000, cursor })).rejects.toThrow(SearchInputError);
+    await expect(search({ query: "golang", salary_floor_usd: 151000, cursor })).rejects.toThrow(SearchInputError);
+    const next = await search({ query: "golang", salary_floor_usd: 150000, cursor, limit: 1 });
+    expect(next.jobs[0]?.id).not.toEqual(first.jobs[0]?.id);
+  });
+
+  it("accepts either complete title alternative without matching descriptions", async () => {
+    const titles = ["Go Engineer", "Golang Engineer", "Senior Django Developer", "Product Manager", "Go Developer"];
+    const jobs = fixtureJson("golang-p0").jobs.slice(0, titles.length).map((job, i) => ({ ...job, title: titles[i] }));
+    const { search, calls } = setup(() => jsonResponse(pageBody(jobs)));
+    const query = '"go engineer" OR golang engineer -manager';
+    const out = await search({ query, title_must_include: true });
+    expect(out.jobs.map(j => j.title)).toEqual(titles.slice(0, 2));
+    expect(calls.map(c => new URL(c.url).searchParams.get("query"))).toEqual([query]);
+    expect((await search({ query })).jobs).toHaveLength(titles.length);
+    expect(calls).toHaveLength(1);
+  });
+
+  it("distinguishes programming languages from other title terms", async () => {
+    const titles = ["Go-to-Market Engineer", "Node.js/Go Engineer", "Golang Engineer", "C Developer", "C++ Engineer", "C# Engineer"];
+    const jobs = fixtureJson("golang-p0").jobs.slice(0, titles.length).map((job, i) => ({ ...job, title: titles[i] }));
+    const { search } = setup(() => jsonResponse(pageBody(jobs)));
+    const strict = async (query: string) => (await search({ query, title_must_include: true })).jobs.map(j => j.title);
+    expect(await strict("Go OR Golang")).toEqual(titles.slice(1, 3));
+    expect(await strict("go to market")).toEqual([titles[0]]);
+    expect(await strict("C++ OR C#")).toEqual(titles.slice(4));
+    expect(await strict("C")).toEqual([titles[3]]);
+  });
+
+  it("skips a range with a contradictory minimum when a floor is required", async () => {
+    const job = { ...fixtureJson("golang-p0").jobs[0], salary_min: 160000, salary_max: 130000 };
+    const { search } = setup(() => jsonResponse(pageBody([job])));
+    expect((await search({ salary_floor_usd: 150000 })).jobs).toHaveLength(0);
+  });
+
   it("filters by publish date from now", async () => {
     const { search, clock } = setup();
     const out = await search({ query: "golang", posted_within_days: 7, limit: 25 });
@@ -231,8 +287,11 @@ describe("runSearch filters", () => {
   });
 });
 
-describe("plainWords", () => {
-  it("drops operators, quotes and excluded words", () => {
-    expect(plainWords('"site reliability" or SRE -manager node.js')).toEqual(["site", "reliability", "sre", "node", "js"]);
+describe("titleAlternatives", () => {
+  it("keeps quoted words together and ignores excluded terms", () => {
+    expect(titleAlternatives('"site reliability" or SRE -manager node.js')).toEqual([["site", "reliability"], ["sre", "node", "js"]]);
+    expect(titleAlternatives('Go OR Golang -"go to market"')).toEqual([["go"], ["golang"]]);
+    expect(titleAlternatives('"research or development"')).toEqual([["research", "or", "development"]]);
+    expect(titleAlternatives('OR -sales OR')).toEqual([]);
   });
 });

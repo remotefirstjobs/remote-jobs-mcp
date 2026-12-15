@@ -60,6 +60,8 @@ const fullJobSchema = jobSchema.extend({
   apply_note: z.string(),
 });
 
+const salaryThreshold = z.number().int().min(1_000).max(1_000_000).optional();
+
 const searchInput = {
   query: z
     .string()
@@ -75,18 +77,17 @@ const searchInput = {
     .optional()
     .describe('Country names in English, for example "United States" or "Germany".'),
   region: z.enum(REGION_KEYS).optional().describe("Keep only jobs open to a country in this region."),
-  min_salary_usd: z
-    .number()
-    .int()
-    .min(1_000)
-    .max(1_000_000)
-    .optional()
-    .describe("Minimum yearly salary in USD. Jobs with no listed salary are left out."),
+  min_salary_usd: salaryThreshold.describe(
+    "Yearly USD range reaches this amount. Checks the maximum, or the minimum if the maximum is missing.",
+  ),
+  salary_floor_usd: salaryThreshold.describe(
+    'For "at least" or "starting at", require a listed yearly USD minimum at or above this amount. Use instead of min_salary_usd.',
+  ),
   posted_within_days: z.number().int().min(1).max(60).optional().describe("Keep only jobs published in the last N days."),
   title_must_include: z
     .boolean()
     .optional()
-    .describe("When true, every plain word of query must appear in the job title."),
+    .describe("Require all positive words from one OR alternative in the title. Use for specific roles or technologies."),
   limit: z
     .number()
     .int()
@@ -147,9 +148,8 @@ export function jobObject(job: Job): JobObject {
 }
 
 function money(n: number): string {
-  if (n < 1000) return `$${String(n)}`;
-  const k = Math.round(n / 100) / 10;
-  return `$${String(k)}k`;
+  if (n < 1000 || n % 100 !== 0) return `$${n.toLocaleString("en-US")}`;
+  return `$${String(n / 1000)}k`;
 }
 
 export function salaryText(s: Salary | null): string {
