@@ -13,6 +13,7 @@ export interface SearchInput {
   countries?: string[] | undefined;
   region?: Region | undefined;
   min_salary_usd?: number | undefined;
+  salary_floor_usd?: number | undefined;
   posted_within_days?: number | undefined;
   title_must_include?: boolean | undefined;
   limit?: number | undefined;
@@ -63,7 +64,7 @@ export function searchKey(input: SearchInput, query: string | null, category: st
     [...(input.seniority ?? [])].sort(),
     (input.countries ?? []).map((c) => c.trim().toLowerCase()).sort(),
     input.region ?? "",
-    input.min_salary_usd ?? null,
+    input.salary_floor_usd === undefined ? input.min_salary_usd ?? null : ["floor", input.salary_floor_usd],
     input.posted_within_days ?? null,
     input.title_must_include === true,
   ]);
@@ -73,20 +74,35 @@ export function searchHash(key: string): string {
   return createHash("sha256").update(key).digest("hex").slice(0, 8);
 }
 
-// Plain words of a websearch query: no quotes, no "or", no -excluded words.
-export function plainWords(query: string): string[] {
-  return query
-    .replaceAll('"', " ")
-    .split(/\s+/)
-    .filter((t) => t !== "" && !t.startsWith("-") && t.toLowerCase() !== "or")
-    .flatMap(wordTokens);
+// The API handles exclusions and phrase order. Only unquoted OR separates title alternatives.
+export function titleAlternatives(query: string): string[][] {
+  const groups: string[][] = [];
+  let words: string[] = [];
+  for (const [term] of query.matchAll(/-?"[^"]*"|\S+/g)) {
+    if (term.toLowerCase() === "or") {
+      if (words.length) groups.push(words);
+      words = [];
+    } else if (!term.startsWith("-")) {
+      words.push(...wordTokens(term));
+    }
+  }
+  if (words.length) groups.push(words);
+  return groups;
 }
 
 function wordTokens(text: string): string[] {
-  return text
-    .toLowerCase()
-    .split(/[^\p{L}\p{N}]+/u)
-    .filter((t) => t !== "");
+  return text.toLowerCase().match(/[\p{L}\p{N}]+(?:\+\+|#)?/gu) ?? [];
+}
+
+function matchesTitle(title: string, alternatives: string[][]): boolean {
+  const tokens = wordTokens(title);
+  const words = new Set(tokens);
+  return alternatives.some(group => {
+    if (!group.every(word => words.has(word))) return false;
+    // A go-to-market role alone does not establish a Go programming match.
+    if (!group.includes("go") || group.includes("to")) return true;
+    return tokens.some((word, i) => word === "go" && !(tokens[i + 1] === "to" && tokens[i + 2] === "market"));
+  });
 }
 
 interface Filters {
@@ -94,8 +110,9 @@ interface Filters {
   countries?: Set<string>;
   region?: Set<string>;
   minSalary?: number;
+  salaryFloor?: number;
   postedAfterMs?: number;
-  titleWords?: string[];
+  titles?: string[][];
 }
 
 interface Counters {
@@ -113,11 +130,15 @@ function buildFilters(input: SearchInput, now: number): Filters {
     f.countries = new Set(input.countries.map((c) => c.trim().toLowerCase()).filter((c) => c !== ""));
   }
   if (input.region) f.region = new Set(REGIONS[input.region].map((c) => c.toLowerCase()));
-  if (input.min_salary_usd !== undefined) f.minSalary = input.min_salary_usd;
+  if (input.min_salary_usd !== undefined && input.salary_floor_usd !== undefined) {
+    throw new SearchInputError("Choose salary_floor_usd for a minimum or min_salary_usd for a range that reaches the target.");
+  }
+  f.minSalary = input.min_salary_usd;
+  f.salaryFloor = input.salary_floor_usd;
   if (input.posted_within_days !== undefined) f.postedAfterMs = now - input.posted_within_days * 86_400_000;
   if (input.title_must_include && input.query) {
-    const words = plainWords(input.query);
-    if (words.length) f.titleWords = words;
+    const titles = titleAlternatives(input.query);
+    if (titles.length) f.titles = titles;
   }
   return f;
 }
@@ -131,18 +152,17 @@ function judge(job: Job, f: Filters): Verdict {
     if (countries && !lower.some((c) => countries.has(c))) return "no_match";
     if (region && !lower.some((c) => region.has(c))) return "no_match";
   }
-  if (f.minSalary !== undefined) {
-    const salary = salaryForFilter(job);
+  const threshold = f.salaryFloor ?? f.minSalary;
+  if (threshold !== undefined) {
+    const salary = f.salaryFloor === undefined ? salaryForFilter(job) : job.salary?.min ?? null;
     if (salary === null) return "no_salary";
-    if (salary < f.minSalary) return "no_match";
+    if (salary < threshold) return "no_match";
+    if (f.salaryFloor !== undefined && job.salary?.max != null && job.salary.max < salary) return "no_match";
   }
   if (f.postedAfterMs !== undefined && (job.publishedMs === null || job.publishedMs < f.postedAfterMs)) {
     return "no_match";
   }
-  if (f.titleWords) {
-    const title = new Set(wordTokens(job.title));
-    if (!f.titleWords.every((w) => title.has(w))) return "no_match";
-  }
+  if (f.titles && !matchesTitle(job.title, f.titles)) return "no_match";
   return "match";
 }
 
@@ -153,6 +173,7 @@ function filtersApplied(input: SearchInput, category: string | null): Record<str
   if (input.countries?.length) out.countries = input.countries;
   if (input.region) out.region = input.region;
   if (input.min_salary_usd !== undefined) out.min_salary_usd = input.min_salary_usd;
+  if (input.salary_floor_usd !== undefined) out.salary_floor_usd = input.salary_floor_usd;
   if (input.posted_within_days !== undefined) out.posted_within_days = input.posted_within_days;
   if (input.title_must_include) out.title_must_include = true;
   return out;
@@ -273,7 +294,16 @@ export async function runSearch(input: SearchInput, deps: SearchDeps): Promise<S
   } else {
     notes.push(`Searched the ${String(scanned)} most recent ${what}.`);
   }
-  if (counters.noSalary) notes.push(`${plural(counters.noSalary, "job", "jobs")} with no listed salary left out.`);
+  if (filters.minSalary !== undefined) {
+    notes.push("Pay ranges can start below the target. Use salary_floor_usd to require a listed minimum.");
+  }
+  if (filters.salaryFloor !== undefined) {
+    notes.push(`The listed minimum must be at least $${String(filters.salaryFloor)} USD per year.`);
+  }
+  if (counters.noSalary) {
+    const field = filters.salaryFloor === undefined ? "salary" : "minimum";
+    notes.push(`${plural(counters.noSalary, "job", "jobs")} with no listed ${field} left out.`);
+  }
   if (counters.noLocation) notes.push(`${plural(counters.noLocation, "job", "jobs")} with no listed location left out.`);
   if (counters.duplicates) notes.push(`${plural(counters.duplicates, "duplicate posting", "duplicate postings")} collapsed.`);
   if (input.posted_within_days === 1) {

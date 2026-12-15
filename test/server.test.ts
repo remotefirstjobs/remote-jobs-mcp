@@ -3,7 +3,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { afterEach, describe, expect, it } from "vitest";
 import { SERVER_INSTRUCTIONS, TOOL_DESCRIPTIONS } from "../src/constants.js";
-import { createServer } from "../src/server.js";
+import { createServer, salaryText } from "../src/server.js";
 import { API_BASE, Clock, fixture, fixtureJson, fixtureResponder, jsonResponse, mockFetch, ROUTES, siteHostsOnly } from "./helpers.js";
 
 const UTM = "utm_source=mcp&utm_medium=ai&utm_campaign=rfj-mcp";
@@ -36,6 +36,10 @@ function text(result: CallToolResult): string {
 function expectOnlySiteUrls(value: unknown) {
   expect(siteHostsOnly(value)).toEqual([]);
 }
+
+it("keeps an amount just below a salary threshold distinct", () => {
+  expect(salaryText({ min: 149999, max: 150000, period: "year", currency: "USD" })).toBe("$149,999–$150k");
+});
 
 describe("server", () => {
   it("sends its name, title and instructions", async () => {
@@ -123,6 +127,25 @@ describe("search_jobs", () => {
     const result = await call(c, "search_jobs", { category: "engineering" });
     expect(result.isError).toBe(true);
     expect(calls).toHaveLength(0);
+  });
+
+  it("validates the salary floor before fetching and reports it in both outputs", async () => {
+    const { client: c, calls } = await connect();
+    for (const args of [
+      { salary_floor_usd: 999 },
+      { salary_floor_usd: 1000001 },
+      { salary_floor_usd: 1000.5 },
+      { salary_floor_usd: 150000, min_salary_usd: 150000 },
+    ]) {
+      expect((await call(c, "search_jobs", args)).isError).toBe(true);
+    }
+    expect(calls).toHaveLength(0);
+    const result = await call(c, "search_jobs", { query: "golang", salary_floor_usd: 155000 });
+    expect(result.structuredContent).toMatchObject({ returned: 0, filters_applied: { salary_floor_usd: 155000 } });
+    expect(text(result)).toContain("listed minimum");
+    const legacy = await call(c, "search_jobs", { query: "golang", min_salary_usd: 155000 });
+    expect(legacy.structuredContent).toMatchObject({ returned: 10 });
+    expect(text(legacy)).toContain("salary_floor_usd");
   });
 
   it("adds the source and a tagged site link to API errors", async () => {

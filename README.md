@@ -69,13 +69,29 @@ Restart the app after you change its config. ChatGPT and Claude in a web browser
 | `seniority` | array of `intern`, `entry_level`, `middle`, `senior`, `staff`, `principal`, `manager`, `director`, `executive` | Keeps only these seniority levels. |
 | `countries` | array of up to 30 strings | Country names in English, for example `"United States"` or `"Germany"`. |
 | `region` | `europe`, `north_america`, `latin_america`, `asia_pacific` or `middle_east_africa` | Keeps only jobs open to a country in this region. |
-| `min_salary_usd` | integer, 1,000 to 1,000,000 | Minimum yearly salary in USD. Jobs with no listed salary are left out. |
+| `salary_floor_usd` | integer, 1,000 to 1,000,000 | Require a listed annual minimum at or above this amount in USD. Excludes jobs that list only an upper limit. |
+| `min_salary_usd` | integer, 1,000 to 1,000,000 | Include ranges that reach this amount in USD per year. Checks the maximum, or the minimum when the maximum is missing. |
 | `posted_within_days` | integer, 1 to 60 | Keeps only jobs published in the last N days. |
-| `title_must_include` | boolean | When true, every plain word of `query` must appear in the job title. |
+| `title_must_include` | boolean | When true, the title must contain all positive words in at least one `OR` alternative. The API handles exclusions and phrase order. |
 | `limit` | integer, 1 to 25 | Number of jobs to return, 10 by default. |
 | `cursor` | string | `next_cursor` from a previous `search_jobs` result, to get more jobs. |
 
 Every job comes with its Remote First Jobs page link. Apply on that page.
+
+Search covers titles and descriptions by default. To find a specific role, combine a category with a title filter. For example, use the following arguments for senior Go roles in Europe posted in the past week.
+
+```json
+{
+  "query": "Go OR Golang",
+  "category": "software_development",
+  "title_must_include": true,
+  "region": "europe",
+  "seniority": ["senior"],
+  "posted_within_days": 7
+}
+```
+
+Choose one salary filter per search. For a role that starts at $150,000 or more, set `salary_floor_usd` to `150000`. A $130,000–$200,000 range qualifies only if you use `min_salary_usd` instead. Both filters exclude jobs without a listed salary.
 
 ## What you can ask
 

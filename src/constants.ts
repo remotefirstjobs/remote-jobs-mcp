@@ -151,7 +151,9 @@ export const TOOL_DESCRIPTIONS = {
   search_jobs:
     "Search remote jobs on Remote First Jobs (jobs from thousands of company career pages). " +
     "Results are newest first, at least 24 hours old, and only the 500 most recent matches of query plus category can be searched. " +
-    "Keywords match the title and the description, so check titles. Use English keywords. " +
+    "English keywords also match descriptions. For a specific role or technology, use title_must_include=true and a matching category. " +
+    'For Go developers use query="Go OR Golang" in software_development. For product designers use query="product designer" in design. ' +
+    'Use salary_floor_usd for "at least" and min_salary_usd for ranges that reach the target. ' +
     "Show every job's url and say the source is Remote First Jobs.",
   get_job:
     "Get the full description of a job that search_jobs returned in this session, by its id or url. " +
